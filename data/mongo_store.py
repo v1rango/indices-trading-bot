@@ -1,0 +1,147 @@
+"""
+MongoDB Atlas persistence backend for indices_bot (separate DB `indices_bot`).
+Activated automatically when MONGODB_URI is set; falls back cleanly to local JSON.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import logging
+import os
+import re
+from typing import Any, Dict, List, Optional
+
+logger = logging.getLogger("mongo_store")
+
+_MONGO_CRED_RE = re.compile(r"mongodb(?:\+srv)?://[^@\s]+@")
+_CLIENT_CACHE: Dict[str, Any] = {}
+
+
+def _mask_mongo_err(exc: Any) -> str:
+    return _MONGO_CRED_RE.sub("mongodb+srv://[REDACTED]@", str(exc))
+
+
+def get_mongo_uri() -> str:
+    return os.getenv("MONGODB_URI", "").strip()
+
+
+def get_mongo_db_name() -> str:
+    return os.getenv("MONGODB_DB_NAME", "indices_bot").strip() or "indices_bot"
+
+
+def is_mongo_enabled() -> bool:
+    return bool(get_mongo_uri())
+
+
+def _get_db():
+    uri = get_mongo_uri()
+    if not uri:
+        return None
+    try:
+        from pymongo import MongoClient
+    except ImportError as e:
+        logger.warning(f"pymongo not installed; falling back to local JSON: {e}")
+        return None
+
+    client = _CLIENT_CACHE.get(uri)
+    if client is None:
+        client = MongoClient(
+            uri,
+            serverSelectionTimeoutMS=8000,
+            connectTimeoutMS=8000,
+            socketTimeoutMS=10000,
+        )
+        _CLIENT_CACHE[uri] = client
+    return client[get_mongo_db_name()]
+
+
+def mongo_load_state(state_key: str) -> Optional[Dict[str, Any]]:
+    db = _get_db()
+    if db is None:
+        return None
+    try:
+        doc = db["bot_state"].find_one({"_id": state_key})
+        if doc and isinstance(doc.get("data"), dict):
+            return dict(doc["data"])
+        return None
+    except Exception as e:
+        logger.warning(f"MongoDB load_state({state_key}) failed: {_mask_mongo_err(e)}")
+        return None
+
+
+def mongo_save_state(state_key: str, state: Dict[str, Any]) -> bool:
+    db = _get_db()
+    if db is None:
+        return False
+    try:
+        now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        db["bot_state"].update_one(
+            {"_id": state_key},
+            {"$set": {"data": state, "updated_at_utc": now_iso}},
+            upsert=True,
+        )
+        return True
+    except Exception as e:
+        logger.warning(f"MongoDB save_state({state_key}) failed: {_mask_mongo_err(e)}")
+        return False
+
+
+def mongo_load_history(max_signals: int = 500) -> Optional[Dict[str, Any]]:
+    db = _get_db()
+    if db is None:
+        return None
+    try:
+        sig_docs = list(
+            db["signals"]
+            .find({}, {"_id": 0})
+            .sort([("timestamp_utc", -1), ("signal_num", -1)])
+            .limit(max_signals)
+        )
+        meta = db["dashboard_meta"].find_one({"_id": "latest"}) or {}
+        if not sig_docs and not meta:
+            return None
+        return {
+            "signals": sig_docs,
+            "news": meta.get("news", []) if isinstance(meta.get("news"), list) else [],
+            "news_updated_utc": meta.get("news_updated_utc", ""),
+        }
+    except Exception as e:
+        logger.warning(f"MongoDB load_history failed: {_mask_mongo_err(e)}")
+        return None
+
+
+def mongo_save_history(history: Dict[str, Any]) -> bool:
+    db = _get_db()
+    if db is None:
+        return False
+    try:
+        from pymongo import UpdateOne
+
+        signals: List[dict] = history.get("signals", []) or []
+        ops = []
+        for s in signals:
+            if not isinstance(s, dict):
+                continue
+            sid = s.get("id") or f"{s.get('symbol', 'NAS100')}_{s.get('signal_num', '')}_{s.get('timestamp_utc', '')}"
+            doc = {k: v for k, v in s.items() if k != "_id"}
+            doc["id"] = sid
+            ops.append(UpdateOne({"_id": sid}, {"$set": doc}, upsert=True))
+
+        if ops:
+            db["signals"].bulk_write(ops, ordered=False)
+
+        now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        db["dashboard_meta"].update_one(
+            {"_id": "latest"},
+            {
+                "$set": {
+                    "news": history.get("news", []),
+                    "news_updated_utc": history.get("news_updated_utc", ""),
+                    "synced_at_utc": now_iso,
+                }
+            },
+            upsert=True,
+        )
+        return True
+    except Exception as e:
+        logger.warning(f"MongoDB save_history failed: {_mask_mongo_err(e)}")
+        return False
