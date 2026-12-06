@@ -18,9 +18,9 @@ def setup_scheduler(scan_job, sleep_job=None, weekly_job=None) -> BlockingSchedu
 
     scheduler.add_job(
         scan_job,
-        trigger=CronTrigger(day_of_week="mon-fri", hour="3-15", minute="*/5", timezone=NY_TZ),
+        trigger=CronTrigger(day_of_week="mon-fri", hour="2-16", minute="*/5", timezone=NY_TZ),
         id="indices_scan",
-        name="NAS100 & US30 Scanner",
+        name="NAS100, US30 & BTCUSD Scanner",
         misfire_grace_time=60,
         max_instances=1,
     )

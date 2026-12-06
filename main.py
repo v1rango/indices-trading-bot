@@ -19,18 +19,20 @@ from bot.formatter import format_market_summary, format_sleep_message, format_st
 from bot.listener import start_listener
 from bot.telegram_bot import TelegramBot, TokenRedactingFilter, redact_secrets
 from config import (
+    ENABLE_BTC_SIGNALS,
     ENABLE_NAS100_SIGNALS,
     ENABLE_US30_SIGNALS,
     META_STATE_FILE,
     TELEGRAM_BOT_TOKEN,
     validate_telegram_config,
 )
+from data.btc import get_btc_price
 from data.indices import get_index_price
 from data.news import fetch_usd_calendar
 from data.tracker import compute_daily_summary_bundle, compute_weekly_summary_bundle, get_ny_session_window_utc, load_history
 from scan_once import send_sleep_if_needed, send_weekly_report_if_needed
 from scheduler.runner import setup_scheduler
-from strategies.scan_runner import run_index_scan
+from strategies.scan_runner import run_btc_scan, run_index_scan
 from strategies.state import load_state
 
 bot: TelegramBot | None = None
@@ -46,6 +48,8 @@ def scan_market(symbol: str = "ALL", is_manual: bool = False, target_chat_id: st
             targets.append("US30")
         for sym in targets:
             run_index_scan(sym, bot, is_manual=is_manual, target_chat_id=target_chat_id)
+        if symbol in ("ALL", "BTCUSD") and ENABLE_BTC_SIGNALS:
+            run_btc_scan(bot, is_manual=is_manual, target_chat_id=target_chat_id)
     except Exception as exc:
         safe_err = redact_secrets(exc, TELEGRAM_BOT_TOKEN)
         logger.error(f"Scan error: {safe_err}", exc_info=True)
@@ -60,6 +64,11 @@ def market_summary(target_chat_id: str | None = None) -> None:
         for sym in ("NAS100", "US30"):
             try:
                 prices[sym] = get_index_price(sym)
+            except Exception:
+                pass
+        if ENABLE_BTC_SIGNALS:
+            try:
+                prices["BTCUSD"] = get_btc_price()
             except Exception:
                 pass
         news = fetch_usd_calendar(load_history().get("news"))

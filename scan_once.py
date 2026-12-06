@@ -24,12 +24,14 @@ logger = logging.getLogger("indices_scanner")
 from bot.formatter import format_sleep_message, format_weekly_report
 from bot.telegram_bot import TelegramBot, TokenRedactingFilter, redact_secrets
 from config import (
+    ENABLE_BTC_SIGNALS,
     ENABLE_NAS100_SIGNALS,
     ENABLE_US30_SIGNALS,
     META_STATE_FILE,
     NY_TZ,
     validate_telegram_config,
 )
+from data.btc import get_btc_candles, get_btc_price
 from data.indices import get_index_candles, get_index_price
 from data.tracker import (
     compute_daily_summary_bundle,
@@ -40,7 +42,7 @@ from data.tracker import (
     load_history,
     save_history,
 )
-from strategies.scan_runner import run_index_scan
+from strategies.scan_runner import run_btc_scan, run_index_scan
 from strategies.state import load_state, save_state
 
 
@@ -57,9 +59,10 @@ def _refresh_open_trades(symbols: tuple[str, ...]) -> list[dict]:
     history = load_history()
     signals = history.get("signals", [])
     changed = False
-    for sym in symbols:
+    refresh_syms = tuple(symbols) + (("BTCUSD",) if (ENABLE_BTC_SIGNALS and "BTCUSD" not in symbols) else ())
+    for sym in refresh_syms:
         try:
-            df5m = get_index_candles(sym, "5m", 400)
+            df5m = get_btc_candles("5m", 400) if sym == "BTCUSD" else get_index_candles(sym, "5m", 400)
             if df5m is not None and not df5m.empty and signals:
                 evaluate_open_signals(signals, df5m, active_symbol=sym)
                 changed = True
@@ -94,6 +97,11 @@ def send_sleep_if_needed(
             prices[sym] = get_index_price(sym)
         except Exception as e:
             logger.warning(f"Failed fetching price for {sym}: {e}")
+    if ENABLE_BTC_SIGNALS:
+        try:
+            prices["BTCUSD"] = get_btc_price()
+        except Exception as e:
+            logger.warning(f"Failed fetching price for BTCUSD: {e}")
 
     bundle = compute_daily_summary_bundle(signals, symbols=syms, now=now_ny)
     msg = format_sleep_message(bundle, prices)
@@ -137,6 +145,7 @@ def send_weekly_report_if_needed(
 
 def _run_auto_mode(bot: TelegramBot, now: Optional[datetime] = None) -> None:
     now_ny = (now.astimezone(NY_TZ) if (now and now.tzinfo) else (NY_TZ.localize(now) if now else datetime.now(NY_TZ)))
+    now_utc = now_ny.astimezone(timezone.utc)
     wd = now_ny.weekday()  # Mon=0..Fri=4, Sat=5, Sun=6
     hm = now_ny.hour * 60 + now_ny.minute
 
@@ -145,6 +154,13 @@ def _run_auto_mode(bot: TelegramBot, now: Optional[datetime] = None) -> None:
         return
 
     meta_state = load_state(META_STATE_FILE)
+
+    # BTCUSD runs on UTC 07:00-21:55 Mon-Fri (entries 07..19 bar open = 08..20 UTC, Time-Stop at 21:00 UTC)
+    if ENABLE_BTC_SIGNALS and 7 <= now_utc.hour <= 21 and now_utc.weekday() < 5:
+        try:
+            run_btc_scan(bot, is_manual=False, now=now_utc)
+        except Exception as btc_exc:
+            logger.warning(f"BTCUSD auto scan warning (non-fatal): {btc_exc}")
 
     # 16:00 - 16:30 NY: End-of-day report (+ Friday weekly report)
     if 16 * 60 <= hm <= 16 * 60 + 30:
@@ -196,6 +212,8 @@ def main() -> None:
             run_index_scan("NAS100", bot, is_manual=args.manual)
         if ENABLE_US30_SIGNALS:
             run_index_scan("US30", bot, is_manual=args.manual)
+        if ENABLE_BTC_SIGNALS:
+            run_btc_scan(bot, is_manual=args.manual)
     except Exception as e:
         safe_err = redact_secrets(e, token)
         logger.error(f"Scan error: {safe_err}", exc_info=True)

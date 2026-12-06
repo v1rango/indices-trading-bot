@@ -59,6 +59,28 @@ NAS100_STATE_FILE = "state_nas100.json"
 US30_STATE_FILE = "state_us30.json"
 META_STATE_FILE = "state_indices_meta.json"
 
+# ===== Bitcoin (btcusd — 1H Liquidity Sweep + Exhaustion Reversal) =====
+BTC_SYMBOL = "BINANCE:BTCUSDT"
+ENABLE_BTC_SIGNALS = os.getenv("ENABLE_BTC_SIGNALS", "true").strip().lower() in ("1", "true", "yes", "on")
+BTC_DECIMALS = 2
+BTC_DEDUP_MINUTES = 60
+BTC_MAX_SPREAD_PTS = 15.0     # Trendo btcusd normal ~$5; block entries if spread > $15
+BTC_STOP_LEVEL_PTS = 10.0     # Trendo StopLevel >= 10.0
+BTC_SWEEP_LOOKBACK = 48
+BTC_ADX_MAX = 35.0
+BTC_RSI_HIGH = 55.0
+BTC_RSI_LOW = 45.0
+BTC_VOL_MULT = 1.10
+BTC_SL_ATR_MULT = 1.2
+BTC_RR_RATIO = 1.15
+BTC_ATR_PCT_MIN = 0.0015
+BTC_UTC_START_HOUR = 7        # Closed 1H bar hour in [07..19] UTC
+BTC_UTC_END_HOUR = 19
+BTC_EOD_UTC_HOUR = 21         # Force intraday exit at 21:00 UTC before Swap=-25 & 21:59 UTC rollover
+BTC_MAX_HOLD_HOURS = 12
+BTC_LOT_SUGGESTED = 0.01
+BTC_STATE_FILE = "state_btc.json"
+
 # ===== Timezones =====
 TEHRAN_TZ = pytz.timezone("Asia/Tehran")
 NY_TZ = pytz.timezone("America/New_York")

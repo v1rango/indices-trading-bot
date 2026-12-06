@@ -15,7 +15,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import pandas as pd
 
-from config import NY_TZ, TEHRAN_TZ
+from config import BTC_EOD_UTC_HOUR, BTC_MAX_HOLD_HOURS, NY_TZ, TEHRAN_TZ
 from data.mongo_store import is_mongo_enabled, mongo_load_history, mongo_save_history
 
 logger = logging.getLogger("tracker")
@@ -170,7 +170,7 @@ def evaluate_open_signals(
     for sig in signals:
         if sig.get("symbol") != active_symbol:
             continue
-        if sig.get("auto_outcome") in ("TP_HIT", "SL_HIT"):
+        if sig.get("auto_outcome") in ("TP_HIT", "SL_HIT", "TIME_EXIT"):
             sig.setdefault("be_outcome", sig["auto_outcome"])
             continue
         sig_utc = _to_naive_utc(sig.get("timestamp_utc"))
@@ -182,6 +182,8 @@ def evaluate_open_signals(
             continue
         covers_from_entry = sub.iloc[0]["_utc"] <= sig_utc + pd.Timedelta(minutes=10)
 
+        is_btc = sig.get("symbol") == "BTCUSD"
+        dec = int(sig.get("decimals", 2 if is_btc else 1))
         entry = float(sig.get("entry", 0.0))
         tp = float(sig["take_profit"])
         sl = float(sig["stop_loss"])
@@ -194,8 +196,21 @@ def evaluate_open_signals(
         init_hit_1r = False if covers_from_entry else (bool(sig.get("alerted_1r", False)) or prev_be == "BE_HIT")
         init_be = "OPEN" if covers_from_entry else prev_be
 
+        time_stop_ts: Optional[pd.Timestamp] = None
+        if is_btc:
+            eod_same_day = sig_utc.normalize() + pd.Timedelta(hours=BTC_EOD_UTC_HOUR)
+            if sig_utc >= eod_same_day:
+                eod_same_day += pd.Timedelta(days=1)
+            max_hold_ts = sig_utc + pd.Timedelta(hours=BTC_MAX_HOLD_HOURS)
+            time_stop_ts = min(eod_same_day, max_hold_ts)
+            sub_before = sub[sub["_utc"] < time_stop_ts]
+            sub_after = sub[sub["_utc"] >= time_stop_ts]
+        else:
+            sub_before = sub
+            sub_after = sub.iloc[0:0]
+
         outcome, be_outcome, hit_1r, max_fav_pts, max_adv_pts = _replay_signal_bars(
-            sub, entry, sl, tp, direction, risk_dist, be_1r,
+            sub_before, entry, sl, tp, direction, risk_dist, be_1r,
             initial_hit_1r=init_hit_1r,
             initial_be_outcome=init_be,
             initial_outcome=prev_auto,
@@ -203,15 +218,22 @@ def evaluate_open_signals(
             max_adv_pts=float(sig.get("max_dd_pts") or 0.0),
         )
 
-        sig["max_profit_pts"] = round(max_fav_pts, 1)
+        if outcome == "OPEN" and is_btc and not sub_after.empty:
+            exit_bar = sub_after.iloc[0]
+            exit_px = round(float(exit_bar["open"]), dec)
+            outcome = "TIME_EXIT"
+            be_outcome = "TIME_EXIT"
+            sig["exit_price"] = exit_px
+
+        sig["max_profit_pts"] = round(max_fav_pts, dec)
         sig["max_profit_r"] = round(max_fav_pts / risk_dist, 2) if risk_dist > 0 else 0.0
-        sig["max_dd_pts"] = round(max_adv_pts, 1)
+        sig["max_dd_pts"] = round(max_adv_pts, dec)
         sig["max_dd_r"] = round(max_adv_pts / risk_dist, 2) if risk_dist > 0 else 0.0
         sig["auto_outcome"] = outcome
         sig["be_outcome"] = be_outcome
-        if outcome in ("TP_HIT", "SL_HIT"):
+        if outcome in ("TP_HIT", "SL_HIT", "TIME_EXIT"):
             events.append({"type": outcome, "signal": dict(sig)})
-        elif hit_1r and not sig.get("alerted_1r"):
+        elif hit_1r and not is_btc and not sig.get("alerted_1r"):
             sig["alerted_1r"] = True
             events.append({"type": "BREAKEVEN_1R", "signal": dict(sig)})
 
@@ -319,11 +341,15 @@ def compute_period_stats(
     end_utc: datetime,
     symbol: Optional[str] = None,
     use_be_outcome: bool = True,
+    exclude_symbols: Tuple[str, ...] = (),
 ) -> Dict[str, Any]:
     """Compute TP/SL/unknown counts, win rate, net points, and net R for one or all symbols."""
     period_sigs: List[dict] = []
     for s in signals:
-        if symbol is not None and s.get("symbol") != symbol:
+        sym_s = s.get("symbol")
+        if symbol is not None and sym_s != symbol:
+            continue
+        if symbol is None and sym_s in exclude_symbols:
             continue
         sig_dt = _parse_utc(s.get("timestamp_utc"))
         if sig_dt is None:
@@ -353,6 +379,17 @@ def compute_period_stats(
             sl_count += 1
             net_pts -= sl_pts
             net_r -= 1.0
+        elif out == "TIME_EXIT":
+            exit_px = float(s.get("exit_price", entry))
+            direction = s.get("direction", "BUY")
+            pnl_pts = (exit_px - entry) if direction == "BUY" else (entry - exit_px)
+            pnl_r = (pnl_pts / sl_pts) if sl_pts > 0 else 0.0
+            if pnl_pts > 0:
+                tp_count += 1
+            else:
+                sl_count += 1
+            net_pts += pnl_pts
+            net_r += pnl_r
         elif out == "BE_HIT":
             be_count += 1
         else:
@@ -369,7 +406,7 @@ def compute_period_stats(
         "open_count": open_count,
         "unknown_count": be_count + open_count,
         "win_rate": round(win_rate, 1),
-        "net_pts": round(net_pts, 1),
+        "net_pts": round(net_pts, 2 if symbol == "BTCUSD" else 1),
         "net_r": round(net_r, 2),
     }
 
@@ -380,13 +417,15 @@ def compute_daily_summary_bundle(
     now: Optional[datetime] = None,
 ) -> Dict[str, Any]:
     start_utc, end_utc, ny_key, ny_label = get_ny_session_window_utc(now)
-    overall = compute_period_stats(signals, start_utc, end_utc, symbol=None)
-    per_symbol = {sym: compute_period_stats(signals, start_utc, end_utc, symbol=sym) for sym in symbols}
+    overall = compute_period_stats(signals, start_utc, end_utc, symbol=None, exclude_symbols=("BTCUSD",))
+    per_symbol = {sym: compute_period_stats(signals, start_utc, end_utc, symbol=sym) for sym in symbols if sym != "BTCUSD"}
+    btc_stats = compute_period_stats(signals, start_utc, end_utc, symbol="BTCUSD")
     return {
         "session_date": ny_key,
         "date_label": ny_label,
         "overall": overall,
         "per_symbol": per_symbol,
+        "btc": btc_stats,
     }
 
 
@@ -396,8 +435,9 @@ def compute_weekly_summary_bundle(
     now_utc: Optional[datetime] = None,
 ) -> Dict[str, Any]:
     week_start, now, week_key = get_week_window_utc(now_utc)
-    overall = compute_period_stats(signals, week_start, now, symbol=None)
-    per_symbol = {sym: compute_period_stats(signals, week_start, now, symbol=sym) for sym in symbols}
+    overall = compute_period_stats(signals, week_start, now, symbol=None, exclude_symbols=("BTCUSD",))
+    per_symbol = {sym: compute_period_stats(signals, week_start, now, symbol=sym) for sym in symbols if sym != "BTCUSD"}
+    btc_stats = compute_period_stats(signals, week_start, now, symbol="BTCUSD")
     s_ny = week_start.astimezone(NY_TZ)
     e_ny = now.astimezone(NY_TZ)
     return {
@@ -405,4 +445,5 @@ def compute_weekly_summary_bundle(
         "date_range_label": f"{s_ny.strftime('%d %b')} - {e_ny.strftime('%d %b %Y')}",
         "overall": overall,
         "per_symbol": per_symbol,
+        "btc": btc_stats,
     }

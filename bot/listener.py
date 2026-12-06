@@ -83,6 +83,12 @@ def start_listener(
                             kwargs={"symbol": "US30", "is_manual": True, "target_chat_id": sender_id},
                             daemon=True,
                         ).start()
+                    elif text in ("🔍 اسکن BTCUSD", "/btc", "/btcusd"):
+                        threading.Thread(
+                            target=on_scan_request,
+                            kwargs={"symbol": "BTCUSD", "is_manual": True, "target_chat_id": sender_id},
+                            daemon=True,
+                        ).start()
                     elif text in ("/scan", "اسکن"):
                         threading.Thread(
                             target=on_scan_request,
@@ -103,11 +109,12 @@ def start_listener(
                         ).start()
                     elif text in ("/start", "ℹ️ راهنما", "/help"):
                         welcome = (
-                            "👋 ربات سیگنال شاخص‌های آمریکا (NAS100 & US30)\n"
+                            "👋 ربات سیگنال شاخص‌های آمریکا + بیت‌کوین\n"
                             "━━━━━━━━━━━━━━\n"
-                            "رصد خودکار هر ۵ دقیقه در سشن نیویورک انجام می‌شود.\n\n"
+                            "رصد خودکار هر ۵ دقیقه انجام می‌شود.\n\n"
                             "• 🔍 اسکن NAS100 — وضعیت و سیگنال نزدک\n"
                             "• 🔍 اسکن US30 — وضعیت و سیگنال داوجونز\n"
+                            "• 🔍 اسکن BTCUSD — استراتژی 1H جذب نقدینگی بیت‌کوین\n"
                             "• 📊 خلاصه وضعیت بازار — قیمت‌ها و اخبار مهم USD\n"
                             "• 📈 گزارش هفتگی — خلاصه عملکرد و R"
                         )

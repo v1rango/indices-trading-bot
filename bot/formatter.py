@@ -55,6 +55,12 @@ def format_signal(sig: TradingSignal, market_price: dict, risk_info: Optional[di
             warnings.append(_clean_text(risk_info["news_warning"]))
     warn_block = ("\n" + "\n".join(warnings)) if warnings else ""
 
+    btc_line = (
+        f"\n📐 مدیریت سرمایه: ریسک 0.01 لات ≈ ${abs(sl_pts) * 0.01:.2f} | خروج قبل از 21:00 UTC (سواپ $0)"
+        if sym == "BTCUSD"
+        else ""
+    )
+
     return (
         "🚨 سیگنال معاملاتی جدید 🥶\n"
         f"{_DIVIDER}\n"
@@ -63,12 +69,13 @@ def format_signal(sig: TradingSignal, market_price: dict, risk_info: Optional[di
         f"{_DIVIDER}\n"
         f"💰 قیمت لحظه‌ای: {_fmt_pts(float(market_price['price']), decimals)}\n"
         f"🎯 نقطه ورود: {_fmt_pts(entry, decimals)}\n"
-        f"🏆 حد سود (TP): {_fmt_pts(tp, decimals)} ({tp_pts:+.1f} pts)\n"
-        f"🛑 حد ضرر (SL): {_fmt_pts(sl, decimals)} ({sl_pts:+.1f} pts)\n"
+        f"🏆 حد سود (TP): {_fmt_pts(tp, decimals)} ({tp_pts:+.{decimals}f} pts)\n"
+        f"🛑 حد ضرر (SL): {_fmt_pts(sl, decimals)} ({sl_pts:+.{decimals}f} pts)\n"
         f"{_DIVIDER}\n"
         f"⚖️ ریسک به ریوارد: 1 : {sig.rr_ratio:.1f}\n"
         f"📊 احتمال موفقیت تخمینی: {sig.win_probability:.0f}%\n"
         f"🕒 زمان صدور: {_now()}"
+        f"{btc_line}"
         f"{warn_block}"
     )
 
@@ -114,6 +121,15 @@ def format_lifecycle_event(ev: dict) -> str:
         return f"📊 {num_label} | {sym}\nتارگت خوردیم✅💲"
     if ev_type == "SL_HIT":
         return f"📊 {num_label} | {sym}\nاستاپ خورد❌"
+    if ev_type == "TIME_EXIT":
+        ex_px = float(sig.get("exit_price", sig.get("entry", 0.0)))
+        entry = float(sig.get("entry", 0.0))
+        pts = (ex_px - entry) if direction == "BUY" else (entry - ex_px)
+        return (
+            f"⏰ {num_label} | {sym}\n"
+            "بسته شد پیش از رول‌اور (سواپ $0)\n"
+            f"قیمت خروج: {_fmt_pts(ex_px, decimals)} ({pts:+.{decimals}f} pts)"
+        )
 
     e_str = _fmt_pts(float(sig.get("entry", 0.0)), decimals)
     tp_str = _fmt_pts(float(sig.get("take_profit", 0.0)), decimals)
@@ -150,23 +166,49 @@ def _format_stats_block(title: str, stats: dict) -> str:
     )
 
 
+def _format_btc_section(btc: Optional[dict]) -> str:
+    if not btc or btc.get("total", 0) == 0:
+        return ""
+    wr = _fmt_win_rate(float(btc.get("win_rate", 0.0)))
+    net_usd_01 = float(btc.get("net_pts", 0.0)) * 0.01
+    unk = f" / {btc['unknown_count']}⏳" if btc.get("unknown_count", 0) > 0 else ""
+    return (
+        f"\n{_DIVIDER}\n"
+        f"🪙 بخش مجزا | BTCUSD ({btc['total']} معامله)\n"
+        f"{btc['tp_count']}✅ / {btc['sl_count']}❌{unk} | WR {wr} | "
+        f"{btc['net_r']:+.2f}R | 0.01 lot: {net_usd_01:+.2f}$"
+    )
+
+
 def format_sleep_message(bundle: dict, prices: Dict[str, dict]) -> str:
     date_label = bundle.get("date_label", "")
     overall = bundle.get("overall", {})
     per_sym = bundle.get("per_symbol", {})
+    btc_block = _format_btc_section(bundle.get("btc"))
 
     price_lines = "\n".join(
-        f"💹 {sym}: {_fmt_pts(float(p['price']), 1)}"
+        f"💹 {sym}: {_fmt_pts(float(p['price']), 2 if sym == 'BTCUSD' else 1)}"
         for sym, p in prices.items()
         if p and p.get("price") is not None
     )
+
+    if (not overall or overall.get("total", 0) == 0) and not btc_block:
+        return (
+            "🌙 گزارش پایان روز معاملاتی\n"
+            f"NAS100 & US30 | {date_label}\n"
+            f"{_DIVIDER}\n"
+            "امروز معامله‌ای ثبت نشد.\n"
+            f"{_DIVIDER}\n"
+            f"{price_lines}"
+        )
 
     if not overall or overall.get("total", 0) == 0:
         return (
             "🌙 گزارش پایان روز معاملاتی\n"
             f"NAS100 & US30 | {date_label}\n"
             f"{_DIVIDER}\n"
-            "امروز معامله‌ای ثبت نشد.\n"
+            "امروز معامله‌ای ثبت نشد."
+            f"{btc_block}\n"
             f"{_DIVIDER}\n"
             f"{price_lines}"
         )
@@ -185,7 +227,8 @@ def format_sleep_message(bundle: dict, prices: Dict[str, dict]) -> str:
         f"NAS100 & US30 | {date_label}\n"
         f"{_DIVIDER}\n"
         f"{_format_stats_block('📊 خلاصه عملکرد امروز', overall)}"
-        f"{sym_block}\n"
+        f"{sym_block}"
+        f"{btc_block}\n"
         f"{_DIVIDER}\n"
         f"{price_lines}"
     )
@@ -195,6 +238,15 @@ def format_weekly_report(bundle: dict) -> str:
     date_range = bundle.get("date_range_label", "")
     overall = bundle.get("overall", {})
     per_sym = bundle.get("per_symbol", {})
+    btc_block = _format_btc_section(bundle.get("btc"))
+
+    if (not overall or overall.get("total", 0) == 0) and not btc_block:
+        return (
+            "📈 گزارش هفتگی عملکرد\n"
+            f"NAS100 & US30 | {date_range}\n"
+            f"{_DIVIDER}\n"
+            "در این هفته معامله‌ای ثبت نشد."
+        )
 
     if not overall or overall.get("total", 0) == 0:
         return (
@@ -202,6 +254,7 @@ def format_weekly_report(bundle: dict) -> str:
             f"NAS100 & US30 | {date_range}\n"
             f"{_DIVIDER}\n"
             "در این هفته معامله‌ای ثبت نشد."
+            f"{btc_block}"
         )
 
     sym_sections = [
@@ -219,12 +272,13 @@ def format_weekly_report(bundle: dict) -> str:
         f"{_DIVIDER}\n"
         f"{_format_stats_block('📊 خلاصه عملکرد هفته', overall)}"
         f"{sym_block}"
+        f"{btc_block}"
     )
 
 
 def format_market_summary(prices: Dict[str, dict], news: list) -> str:
     price_lines = "\n".join(
-        f"💹 {sym}: {_fmt_pts(float(p['price']), 1)} ({float(p.get('change_24h', 0.0)):+.2f}%)"
+        f"💹 {sym}: {_fmt_pts(float(p['price']), 2 if sym == 'BTCUSD' else 1)} ({float(p.get('change_24h', 0.0)):+.2f}%)"
         for sym, p in prices.items()
         if p and p.get("price") is not None
     )
@@ -253,6 +307,6 @@ def format_startup() -> str:
     return (
         "🚀 ربات سیگنال شاخص‌های آمریکا فعال شد\n"
         f"{_DIVIDER}\n"
-        "💱 نمادهای فعال: NAS100 & US30\n"
+        "💱 نمادهای فعال: NAS100 & US30 & BTCUSD\n"
         "⏰ رصد خودکار: سشن نیویورک (هر ۵ دقیقه)"
     )

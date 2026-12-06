@@ -198,6 +198,7 @@ def test_tracker_pre_1r_pullback_no_false_be_and_ny_auto_dedup(monkeypatch, tmp_
     })
     tracker.save_history({"signals": sigs, "news": []})
 
+    monkeypatch.setattr(scan_once, "ENABLE_BTC_SIGNALS", False)
     monkeypatch.setattr(scan_once, "get_index_candles", lambda sym, iv, lim=400: pd.DataFrame())
     monkeypatch.setattr(scan_once, "get_index_price", lambda sym: {"price": 27600.0 if sym == "NAS100" else 51100.0})
 
@@ -220,3 +221,190 @@ def test_tracker_pre_1r_pullback_no_false_be_and_ny_auto_dedup(monkeypatch, tmp_
     # Secret redaction masks both TG token and MongoDB URI
     masked = redact_secrets("err bot9268873445:ABC_123 mongodb+srv://user:secret@host.net/", "9268873445:ABC_123")
     assert "secret" not in masked and "ABC_123" not in masked
+
+
+def _make_btc_1h_sweep_df(direction: str = "SELL") -> pd.DataFrame:
+    """Build 215 synthetic 1H BTC bars ending on closed sweep bar iloc[-2] at Thu 14:00 UTC."""
+    n = 215
+    # End forming bar at Thu 2026-12-03 15:00 UTC -> closed bar iloc[-2] at Thu 14:00 UTC
+    idx = pd.date_range(end="2026-12-03 15:00:00", periods=n, freq="1h")
+    rows = []
+    # Mild oscillating sideways/balanced range keeps ADX <= 35 and builds neutral RSI
+    for i in range(n):
+        wave = 180.0 * np.sin(i * 0.45)
+        drift = (i - 160) * 1.5 if (direction == "SELL" and i >= n - 12) else ((160 - i) * 1.5 if (direction == "BUY" and i >= n - 12) else 0.0)
+        c = 50000.0 + wave + drift
+        o = c - (30.0 if i % 2 == 0 else -30.0)
+        h = max(o, c) + 120.0
+        l = min(o, c) - 120.0
+        v = 1000.0
+        rows.append([o, h, l, c, v])
+
+    df = pd.DataFrame(rows, columns=["open", "high", "low", "close", "volume"], index=idx)
+    prev_48 = df.iloc[-50:-2]
+    if direction == "SELL":
+        # Push RSI > 55 via modest 4-bar climb, then sweep prev_48 high and close bearish inside
+        for k, off in enumerate([-5, -4, -3]):
+            df.iloc[off, df.columns.get_loc("open")] = 50050.0 + k * 60.0
+            df.iloc[off, df.columns.get_loc("close")] = 50120.0 + k * 60.0
+            df.iloc[off, df.columns.get_loc("high")] = 50160.0 + k * 60.0
+            df.iloc[off, df.columns.get_loc("low")] = 50020.0 + k * 60.0
+        prev_hi = float(df.iloc[-50:-2]["high"].max())
+        df.iloc[-2, df.columns.get_loc("open")] = prev_hi - 30.0
+        df.iloc[-2, df.columns.get_loc("high")] = prev_hi + 160.0
+        df.iloc[-2, df.columns.get_loc("low")] = prev_hi - 190.0
+        df.iloc[-2, df.columns.get_loc("close")] = prev_hi - 140.0
+        df.iloc[-2, df.columns.get_loc("volume")] = 1600.0
+    else:
+        for k, off in enumerate([-5, -4, -3]):
+            df.iloc[off, df.columns.get_loc("open")] = 49950.0 - k * 60.0
+            df.iloc[off, df.columns.get_loc("close")] = 49880.0 - k * 60.0
+            df.iloc[off, df.columns.get_loc("high")] = 49980.0 - k * 60.0
+            df.iloc[off, df.columns.get_loc("low")] = 49840.0 - k * 60.0
+        prev_lo = float(df.iloc[-50:-2]["low"].min())
+        df.iloc[-2, df.columns.get_loc("open")] = prev_lo + 30.0
+        df.iloc[-2, df.columns.get_loc("low")] = prev_lo - 160.0
+        df.iloc[-2, df.columns.get_loc("high")] = prev_lo + 190.0
+        df.iloc[-2, df.columns.get_loc("close")] = prev_lo + 140.0
+        df.iloc[-2, df.columns.get_loc("volume")] = 1600.0
+    return df
+
+
+def test_btc_liquidity_sweep_buy_and_sell_engine():
+    from strategies.btc_engine import scan_btc_sweep_engine
+
+    df_sell = _make_btc_1h_sweep_df("SELL")
+    now_eval = datetime(2026, 12, 3, 15, 5, tzinfo=timezone.utc)
+    close_s = float(df_sell.iloc[-2]["close"])
+    sigs_s, _, reason_s = scan_btc_sweep_engine(
+        df_sell, live_price=close_s, now_utc=now_eval, bid_price=close_s - 2.5, ask_price=close_s + 2.5
+    )
+    assert len(sigs_s) == 1, f"Expected BTC SELL signal, got none ({reason_s})"
+    ss = sigs_s[0]
+    assert ss.symbol == "BTCUSD"
+    assert ss.direction == "SELL"
+    assert ss.entry == round(close_s - 2.5, 2)
+    assert ss.rr_ratio == 1.15
+    assert (ss.stop_loss - ss.entry) >= 10.0
+
+    df_buy = _make_btc_1h_sweep_df("BUY")
+    close_b = float(df_buy.iloc[-2]["close"])
+    sigs_b, _, reason_b = scan_btc_sweep_engine(
+        df_buy, live_price=close_b, now_utc=now_eval, bid_price=close_b - 2.5, ask_price=close_b + 2.5
+    )
+    assert len(sigs_b) == 1, f"Expected BTC BUY signal, got none ({reason_b})"
+    sb = sigs_b[0]
+    assert sb.direction == "BUY"
+    assert sb.entry == round(close_b + 2.5, 2)
+    assert (sb.entry - sb.stop_loss) >= 10.0
+
+    # Weekend bar rejected
+    df_wknd = df_buy.copy()
+    df_wknd.index = pd.date_range(end="2026-12-06 15:00:00", periods=len(df_wknd), freq="1h")
+    sigs_wk, _, _ = scan_btc_sweep_engine(
+        df_wknd, live_price=close_b, now_utc=datetime(2026, 12, 6, 15, 5, tzinfo=timezone.utc)
+    )
+    assert sigs_wk == []
+
+
+def test_btc_pre_rollover_time_exit_and_report_isolation():
+    # BTCUSD hits +1R without emitting noisy BREAKEVEN_1R, then triggers TIME_EXIT at 21:00 UTC
+    sigs = [
+        {
+            "id": "btc_1",
+            "symbol": "BTCUSD",
+            "decimals": 2,
+            "signal_num": 1,
+            "timestamp_utc": "2026-12-03T15:00:00Z",
+            "direction": "BUY",
+            "entry": 50000.0,
+            "stop_loss": 49700.0,
+            "take_profit": 50345.0,
+            "rr_ratio": 1.15,
+            "auto_outcome": "OPEN",
+        },
+        {
+            "id": "nas_1",
+            "symbol": "NAS100",
+            "decimals": 1,
+            "signal_num": 1,
+            "timestamp_utc": "2026-12-03T15:00:00Z",
+            "direction": "BUY",
+            "entry": 27500.0,
+            "stop_loss": 27450.0,
+            "take_profit": 27570.0,
+            "rr_ratio": 1.4,
+            "auto_outcome": "TP_HIT",
+            "be_outcome": "TP_HIT",
+        },
+    ]
+    idx5 = pd.DatetimeIndex(["2026-12-03 15:05:00", "2026-12-03 20:55:00", "2026-12-03 21:00:00"])
+    df5 = pd.DataFrame(
+        {
+            "open": [50010.0, 50310.0, 50220.0],
+            "high": [50320.0, 50325.0, 50240.0],  # +1R touched (50300), TP (50345) not touched
+            "low": [49980.0, 50200.0, 50200.0],
+            "close": [50310.0, 50220.0, 50230.0],
+        },
+        index=idx5,
+    )
+    evs = tracker.evaluate_open_signals(sigs, df5, active_symbol="BTCUSD")
+    assert [e["type"] for e in evs] == ["TIME_EXIT"]
+    assert sigs[0]["auto_outcome"] == "TIME_EXIT"
+    assert sigs[0]["exit_price"] == 50220.0
+
+    exit_msg = format_lifecycle_event(evs[0])
+    assert "پیش از رول‌اور" in exit_msg
+    assert "+220.00 pts" in exit_msg
+
+    # Daily & weekly bundles isolate BTCUSD from NAS100 & US30 overall stats
+    daily_b = tracker.compute_daily_summary_bundle(sigs, now=config.NY_TZ.localize(datetime(2026, 12, 3, 16, 0)))
+    assert daily_b["overall"]["total"] == 1
+    assert daily_b["overall"]["net_pts"] == 70.0  # NAS100 only
+    assert daily_b["btc"]["total"] == 1
+    assert daily_b["btc"]["net_pts"] == 220.0
+
+    sleep_txt = format_sleep_message(daily_b, {"NAS100": {"price": 27570.0}, "BTCUSD": {"price": 50220.0}})
+    assert "🪙 بخش مجزا | BTCUSD" in sleep_txt
+    assert "0.01 lot: +2.20$" in sleep_txt
+
+    weekly_b = tracker.compute_weekly_summary_bundle(sigs, now_utc=datetime(2026, 12, 4, 21, 0, tzinfo=timezone.utc))
+    weekly_txt = format_weekly_report(weekly_b)
+    assert "🪙 بخش مجزا | BTCUSD" in weekly_txt
+
+
+def test_run_btc_scan_single_open_limit_and_state_file(monkeypatch, tmp_path):
+    from strategies.scan_runner import run_btc_scan
+
+    btc_state = tmp_path / "state_btc.json"
+    hist_path = tmp_path / "indices_history.json"
+    hist_path.write_text('{"signals": [], "news": []}', encoding="utf-8")
+
+    df1h = _make_btc_1h_sweep_df("SELL")
+    close_s = float(df1h.iloc[-2]["close"])
+    now_eval = datetime(2026, 12, 3, 15, 5, tzinfo=timezone.utc)
+
+    import strategies.scan_runner as sr
+    monkeypatch.setattr(sr, "ENABLE_BTC_SIGNALS", True)
+    monkeypatch.setattr(sr, "BTC_STATE_FILE", str(btc_state))
+    monkeypatch.setattr(tracker, "HISTORY_FILE", str(hist_path))
+    monkeypatch.setattr(sr, "get_btc_candles", lambda iv, lim=350: df1h if iv == "1h" else pd.DataFrame())
+    monkeypatch.setattr(sr, "get_btc_price", lambda: {"price": close_s, "bid": close_s - 2.5, "ask": close_s + 2.5, "source": "TEST"})
+    monkeypatch.setattr(sr, "fetch_usd_calendar", lambda cached=None: [])
+
+    sent = []
+    bot = MagicMock(spec=TelegramBot)
+    bot.get_main_keyboard.return_value = {}
+    bot.get_scan_inline_keyboard.return_value = {}
+    bot.send_message.side_effect = lambda text, **kw: sent.append(text) or True
+
+    run_btc_scan(bot, is_manual=False, now=now_eval)
+    assert len(sent) == 1
+    assert "BTCUSD | سیگنال #1" in sent[0]
+    assert "0.01 لات" in sent[0]
+    assert load_state(str(btc_state))["last_signal_num"] == 1
+
+    # Second scan 1 hour later while trade is still OPEN must NOT stack another position
+    run_btc_scan(bot, is_manual=False, now=now_eval)
+    assert len(sent) == 1
+

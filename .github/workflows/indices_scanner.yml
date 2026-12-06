@@ -44,6 +44,7 @@ jobs:
           path: |
             state_nas100.json
             state_us30.json
+            state_btc.json
             state_indices_meta.json
             indices_history.json
           key: indices-state-${{ github.run_id }}
@@ -77,6 +78,7 @@ jobs:
           path: |
             state_nas100.json
             state_us30.json
+            state_btc.json
             state_indices_meta.json
             indices_history.json
           key: indices-state-${{ github.run_id }}

@@ -77,10 +77,13 @@ def _resolve_index_spec(symbol_key: str) -> Dict[str, object]:
     raise ValueError(f"Unsupported index symbol: {symbol_key}")
 
 
-def _fetch_index_tv_candles(symbol_key: str, interval: str, bars: int = 350) -> pd.DataFrame:
-    """Fetch index CFD OHLCV candles from TradingView WebSocket."""
-    spec = _resolve_index_spec(symbol_key)
-    tv_symbols: Tuple[str, ...] = spec["tv_symbols"]  # type: ignore[assignment]
+def _fetch_tv_candles_for_symbols(
+    tv_symbols: Tuple[str, ...],
+    display: str,
+    interval: str,
+    bars: int = 350,
+) -> pd.DataFrame:
+    """Fetch OHLCV candles from TradingView WebSocket across fallback symbol tuples."""
     tv_tf = TV_INTERVAL_MAP.get(interval, "60")
     last_err: Optional[Exception] = None
 
@@ -157,11 +160,11 @@ def _fetch_index_tv_candles(symbol_key: str, interval: str, bars: int = 350) -> 
                 df = pd.DataFrame(rows).set_index("timestamp").sort_index()
                 df = df[~df.index.duplicated(keep="last")].dropna()
                 if len(df) >= 50:
-                    logger.info(f"Fetched {len(df)} {spec['display']} candles ({interval}) from {tv_sym}")
+                    logger.info(f"Fetched {len(df)} {display} candles ({interval}) from {tv_sym}")
                     return df.tail(bars)
         except Exception as e:
             last_err = e
-            logger.warning(f"TradingView {spec['display']} candles failed for {tv_sym} ({interval}): {e}")
+            logger.warning(f"TradingView {display} candles failed for {tv_sym} ({interval}): {e}")
         finally:
             if ws is not None:
                 try:
@@ -169,7 +172,18 @@ def _fetch_index_tv_candles(symbol_key: str, interval: str, bars: int = 350) -> 
                 except Exception:
                     pass
 
-    raise RuntimeError(f"TradingView {spec['display']} candle fetch failed: {last_err}")
+    raise RuntimeError(f"TradingView {display} candle fetch failed: {last_err}")
+
+
+def _fetch_index_tv_candles(symbol_key: str, interval: str, bars: int = 350) -> pd.DataFrame:
+    """Fetch index CFD OHLCV candles from TradingView WebSocket."""
+    spec = _resolve_index_spec(symbol_key)
+    return _fetch_tv_candles_for_symbols(
+        spec["tv_symbols"],  # type: ignore[arg-type]
+        str(spec["display"]),
+        interval,
+        bars=bars,
+    )
 
 
 def get_index_candles(symbol_key: str, interval: str, limit: int = 350) -> pd.DataFrame:
