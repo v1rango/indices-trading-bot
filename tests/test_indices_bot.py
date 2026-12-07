@@ -451,4 +451,10 @@ def test_purge_retired_nas100_mongodb_records():
     fake_state_col.delete_many.assert_called_once_with({"_id": "state_nas100.json"})
     assert fake_meta_col.update_one.call_count == 2
 
+    fake_signals_col.reset_mock()
+    fake_meta_col.reset_mock()
+    mongo_store._purge_pre_launch_signals(fake_db)
+    fake_signals_col.delete_many.assert_called_once_with({"timestamp_utc": {"$lt": mongo_store.LAUNCH_CUTOFF_UTC}})
+    fake_meta_col.update_one.assert_called_once()
+
 

@@ -85,6 +85,9 @@ def mongo_save_state(state_key: str, state: Dict[str, Any]) -> bool:
         return False
 
 
+LAUNCH_CUTOFF_UTC = "2026-12-06T20:30:00Z"  # 2026-12-07 00:00 Asia/Tehran
+
+
 def _purge_retired_nas100(db) -> None:
     """One-time idempotent cleanup removing retired NAS100 history & state from MongoDB."""
     try:
@@ -114,12 +117,37 @@ def _purge_retired_nas100(db) -> None:
         logger.warning(f"NAS100 MongoDB cleanup warning: {_mask_mongo_err(e)}")
 
 
+def _purge_pre_launch_signals(db) -> None:
+    """One-time idempotent cleanup removing pre-2026-12-07 (Tehran) test signals from MongoDB."""
+    try:
+        if db["dashboard_meta"].find_one({"_id": "cleanup_pre_launch_20261207_v1"}):
+            return
+        res = db["signals"].delete_many({"timestamp_utc": {"$lt": LAUNCH_CUTOFF_UTC}})
+        now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        db["dashboard_meta"].update_one(
+            {"_id": "cleanup_pre_launch_20261207_v1"},
+            {
+                "$set": {
+                    "done": True,
+                    "cutoff_utc": LAUNCH_CUTOFF_UTC,
+                    "deleted_signals": int(getattr(res, "deleted_count", 0)),
+                    "cleaned_at_utc": now_iso,
+                }
+            },
+            upsert=True,
+        )
+        logger.info(f"Purged pre-launch MongoDB signals (< {LAUNCH_CUTOFF_UTC}): deleted={getattr(res, 'deleted_count', 0)}.")
+    except Exception as e:
+        logger.warning(f"Pre-launch MongoDB cleanup warning: {_mask_mongo_err(e)}")
+
+
 def mongo_load_history(max_signals: int = 500) -> Optional[Dict[str, Any]]:
     db = _get_db()
     if db is None:
         return None
     try:
         _purge_retired_nas100(db)
+        _purge_pre_launch_signals(db)
         sig_docs = list(
             db["signals"]
             .find({}, {"_id": 0})
