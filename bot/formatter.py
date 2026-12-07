@@ -182,6 +182,7 @@ def _format_btc_section(btc: Optional[dict]) -> str:
 
 def format_sleep_message(bundle: dict, prices: Dict[str, dict]) -> str:
     date_label = bundle.get("date_label", "")
+    header_label = bundle.get("header_label") or "US30"
     overall = bundle.get("overall", {})
     per_sym = bundle.get("per_symbol", {})
     btc_block = _format_btc_section(bundle.get("btc"))
@@ -195,7 +196,7 @@ def format_sleep_message(bundle: dict, prices: Dict[str, dict]) -> str:
     if (not overall or overall.get("total", 0) == 0) and not btc_block:
         return (
             "🌙 گزارش پایان روز معاملاتی\n"
-            f"NAS100 & US30 | {date_label}\n"
+            f"{header_label} | {date_label}\n"
             f"{_DIVIDER}\n"
             "امروز معامله‌ای ثبت نشد.\n"
             f"{_DIVIDER}\n"
@@ -205,7 +206,7 @@ def format_sleep_message(bundle: dict, prices: Dict[str, dict]) -> str:
     if not overall or overall.get("total", 0) == 0:
         return (
             "🌙 گزارش پایان روز معاملاتی\n"
-            f"NAS100 & US30 | {date_label}\n"
+            f"{header_label} | {date_label}\n"
             f"{_DIVIDER}\n"
             "امروز معامله‌ای ثبت نشد."
             f"{btc_block}\n"
@@ -224,7 +225,7 @@ def format_sleep_message(bundle: dict, prices: Dict[str, dict]) -> str:
 
     return (
         "🌙 گزارش پایان روز معاملاتی\n"
-        f"NAS100 & US30 | {date_label}\n"
+        f"{header_label} | {date_label}\n"
         f"{_DIVIDER}\n"
         f"{_format_stats_block('📊 خلاصه عملکرد امروز', overall)}"
         f"{sym_block}"
@@ -236,6 +237,7 @@ def format_sleep_message(bundle: dict, prices: Dict[str, dict]) -> str:
 
 def format_weekly_report(bundle: dict) -> str:
     date_range = bundle.get("date_range_label", "")
+    header_label = bundle.get("header_label") or "US30"
     overall = bundle.get("overall", {})
     per_sym = bundle.get("per_symbol", {})
     btc_block = _format_btc_section(bundle.get("btc"))
@@ -243,7 +245,7 @@ def format_weekly_report(bundle: dict) -> str:
     if (not overall or overall.get("total", 0) == 0) and not btc_block:
         return (
             "📈 گزارش هفتگی عملکرد\n"
-            f"NAS100 & US30 | {date_range}\n"
+            f"{header_label} | {date_range}\n"
             f"{_DIVIDER}\n"
             "در این هفته معامله‌ای ثبت نشد."
         )
@@ -251,7 +253,7 @@ def format_weekly_report(bundle: dict) -> str:
     if not overall or overall.get("total", 0) == 0:
         return (
             "📈 گزارش هفتگی عملکرد\n"
-            f"NAS100 & US30 | {date_range}\n"
+            f"{header_label} | {date_range}\n"
             f"{_DIVIDER}\n"
             "در این هفته معامله‌ای ثبت نشد."
             f"{btc_block}"
@@ -268,7 +270,7 @@ def format_weekly_report(bundle: dict) -> str:
 
     return (
         "📈 گزارش هفتگی عملکرد\n"
-        f"NAS100 & US30 | {date_range}\n"
+        f"{header_label} | {date_range}\n"
         f"{_DIVIDER}\n"
         f"{_format_stats_block('📊 خلاصه عملکرد هفته', overall)}"
         f"{sym_block}"
@@ -291,8 +293,9 @@ def format_market_summary(prices: Dict[str, dict], news: list) -> str:
     if not news_lines:
         news_lines = "اخبار مهم USD یافت نشد\n"
 
+    title_syms = " & ".join(prices.keys()) or "US30 & BTCUSD"
     return (
-        "📊 خلاصه وضعیت بازار | NAS100 & US30\n"
+        f"📊 خلاصه وضعیت بازار | {title_syms}\n"
         f"{_DIVIDER}\n"
         f"{price_lines}\n"
         f"{_DIVIDER}\n"
@@ -305,8 +308,8 @@ def format_market_summary(prices: Dict[str, dict], news: list) -> str:
 
 def format_startup() -> str:
     return (
-        "🚀 ربات سیگنال شاخص‌های آمریکا فعال شد\n"
+        "🚀 ربات سیگنال داو جونز و بیت‌کوین فعال شد\n"
         f"{_DIVIDER}\n"
-        "💱 نمادهای فعال: NAS100 & US30 & BTCUSD\n"
-        "⏰ رصد خودکار: سشن نیویورک (هر ۵ دقیقه)"
+        "💱 نمادهای فعال: US30 & BTCUSD\n"
+        "⏰ رصد خودکار: هر ۵ دقیقه (دوشنبه تا جمعه)"
     )

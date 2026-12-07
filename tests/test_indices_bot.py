@@ -198,6 +198,7 @@ def test_tracker_pre_1r_pullback_no_false_be_and_ny_auto_dedup(monkeypatch, tmp_
     })
     tracker.save_history({"signals": sigs, "news": []})
 
+    monkeypatch.setattr(scan_once, "ENABLE_NAS100_SIGNALS", True)
     monkeypatch.setattr(scan_once, "ENABLE_BTC_SIGNALS", False)
     monkeypatch.setattr(scan_once, "get_index_candles", lambda sym, iv, lim=400: pd.DataFrame())
     monkeypatch.setattr(scan_once, "get_index_price", lambda sym: {"price": 27600.0 if sym == "NAS100" else 51100.0})
@@ -324,15 +325,15 @@ def test_btc_pre_rollover_time_exit_and_report_isolation():
             "auto_outcome": "OPEN",
         },
         {
-            "id": "nas_1",
-            "symbol": "NAS100",
+            "id": "us30_1",
+            "symbol": "US30",
             "decimals": 1,
             "signal_num": 1,
             "timestamp_utc": "2026-12-03T15:00:00Z",
             "direction": "BUY",
-            "entry": 27500.0,
-            "stop_loss": 27450.0,
-            "take_profit": 27570.0,
+            "entry": 51000.0,
+            "stop_loss": 50950.0,
+            "take_profit": 51070.0,
             "rr_ratio": 1.4,
             "auto_outcome": "TP_HIT",
             "be_outcome": "TP_HIT",
@@ -357,14 +358,14 @@ def test_btc_pre_rollover_time_exit_and_report_isolation():
     assert "پیش از رول‌اور" in exit_msg
     assert "+220.00 pts" in exit_msg
 
-    # Daily & weekly bundles isolate BTCUSD from NAS100 & US30 overall stats
+    # Daily & weekly bundles isolate BTCUSD from US30 overall stats
     daily_b = tracker.compute_daily_summary_bundle(sigs, now=config.NY_TZ.localize(datetime(2026, 12, 3, 16, 0)))
     assert daily_b["overall"]["total"] == 1
-    assert daily_b["overall"]["net_pts"] == 70.0  # NAS100 only
+    assert daily_b["overall"]["net_pts"] == 70.0  # US30 only
     assert daily_b["btc"]["total"] == 1
     assert daily_b["btc"]["net_pts"] == 220.0
 
-    sleep_txt = format_sleep_message(daily_b, {"NAS100": {"price": 27570.0}, "BTCUSD": {"price": 50220.0}})
+    sleep_txt = format_sleep_message(daily_b, {"US30": {"price": 51070.0}, "BTCUSD": {"price": 50220.0}})
     assert "🪙 بخش مجزا | BTCUSD" in sleep_txt
     assert "0.01 lot: +2.20$" in sleep_txt
 
@@ -407,4 +408,27 @@ def test_run_btc_scan_single_open_limit_and_state_file(monkeypatch, tmp_path):
     # Second scan 1 hour later while trade is still OPEN must NOT stack another position
     run_btc_scan(bot, is_manual=False, now=now_eval)
     assert len(sent) == 1
+
+
+def test_nas100_disabled_by_default_runs_only_us30_and_btc(monkeypatch, tmp_path):
+    assert config.ENABLE_NAS100_SIGNALS is False
+    assert config.ENABLE_US30_SIGNALS is True
+    assert config.ENABLE_BTC_SIGNALS is True
+    assert scan_once._active_symbols() == ("US30",)
+
+    kb_texts = [btn["text"] for row in TelegramBot("123:ABC", ["1"]).get_main_keyboard()["keyboard"] for btn in row]
+    assert "🔍 اسکن US30" in kb_texts
+    assert "🔍 اسکن BTCUSD" in kb_texts
+    assert "🔍 اسکن NAS100" not in kb_texts
+
+    scanned = []
+    monkeypatch.setattr(scan_once, "load_state", lambda p: {"last_sleep_date": "", "last_weekly_report_week": ""})
+    monkeypatch.setattr(scan_once, "run_index_scan", lambda sym, bot, **kw: scanned.append(sym))
+    monkeypatch.setattr(scan_once, "run_btc_scan", lambda bot, **kw: scanned.append("BTCUSD"))
+
+    bot = MagicMock(spec=TelegramBot)
+    thu_1000_ny = config.NY_TZ.localize(datetime(2026, 12, 3, 10, 0))  # 15:00 UTC -> active for both US30 & BTCUSD
+    scan_once._run_auto_mode(bot, now=thu_1000_ny)
+    assert scanned == ["BTCUSD", "US30"]
+
 

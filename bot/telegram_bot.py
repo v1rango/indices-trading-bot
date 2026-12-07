@@ -53,9 +53,9 @@ class TelegramBot:
     def get_main_keyboard(self) -> Dict[str, Any]:
         return {
             "keyboard": [
-                [{"text": "🔍 اسکن NAS100"}, {"text": "🔍 اسکن US30"}],
-                [{"text": "🔍 اسکن BTCUSD"}, {"text": "📊 خلاصه وضعیت بازار"}],
-                [{"text": "📈 گزارش هفتگی"}, {"text": "ℹ️ راهنما"}],
+                [{"text": "🔍 اسکن US30"}, {"text": "🔍 اسکن BTCUSD"}],
+                [{"text": "📊 خلاصه وضعیت بازار"}, {"text": "📈 گزارش هفتگی"}],
+                [{"text": "ℹ️ راهنما"}],
             ],
             "resize_keyboard": True,
             "persistent": True,

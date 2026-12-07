@@ -342,6 +342,7 @@ def compute_period_stats(
     symbol: Optional[str] = None,
     use_be_outcome: bool = True,
     exclude_symbols: Tuple[str, ...] = (),
+    include_symbols: Optional[Tuple[str, ...]] = None,
 ) -> Dict[str, Any]:
     """Compute TP/SL/unknown counts, win rate, net points, and net R for one or all symbols."""
     period_sigs: List[dict] = []
@@ -350,6 +351,8 @@ def compute_period_stats(
         if symbol is not None and sym_s != symbol:
             continue
         if symbol is None and sym_s in exclude_symbols:
+            continue
+        if symbol is None and include_symbols is not None and sym_s not in include_symbols:
             continue
         sig_dt = _parse_utc(s.get("timestamp_utc"))
         if sig_dt is None:
@@ -413,16 +416,25 @@ def compute_period_stats(
 
 def compute_daily_summary_bundle(
     signals: List[dict],
-    symbols: Tuple[str, ...] = ("NAS100", "US30"),
+    symbols: Tuple[str, ...] = ("US30",),
     now: Optional[datetime] = None,
 ) -> Dict[str, Any]:
     start_utc, end_utc, ny_key, ny_label = get_ny_session_window_utc(now)
-    overall = compute_period_stats(signals, start_utc, end_utc, symbol=None, exclude_symbols=("BTCUSD",))
-    per_symbol = {sym: compute_period_stats(signals, start_utc, end_utc, symbol=sym) for sym in symbols if sym != "BTCUSD"}
+    idx_syms = tuple(sym for sym in symbols if sym != "BTCUSD")
+    overall = compute_period_stats(
+        signals,
+        start_utc,
+        end_utc,
+        symbol=None,
+        exclude_symbols=("BTCUSD",),
+        include_symbols=idx_syms or None,
+    )
+    per_symbol = {sym: compute_period_stats(signals, start_utc, end_utc, symbol=sym) for sym in idx_syms}
     btc_stats = compute_period_stats(signals, start_utc, end_utc, symbol="BTCUSD")
     return {
         "session_date": ny_key,
         "date_label": ny_label,
+        "header_label": " & ".join(idx_syms) or "US30",
         "overall": overall,
         "per_symbol": per_symbol,
         "btc": btc_stats,
@@ -431,18 +443,27 @@ def compute_daily_summary_bundle(
 
 def compute_weekly_summary_bundle(
     signals: List[dict],
-    symbols: Tuple[str, ...] = ("NAS100", "US30"),
+    symbols: Tuple[str, ...] = ("US30",),
     now_utc: Optional[datetime] = None,
 ) -> Dict[str, Any]:
     week_start, now, week_key = get_week_window_utc(now_utc)
-    overall = compute_period_stats(signals, week_start, now, symbol=None, exclude_symbols=("BTCUSD",))
-    per_symbol = {sym: compute_period_stats(signals, week_start, now, symbol=sym) for sym in symbols if sym != "BTCUSD"}
+    idx_syms = tuple(sym for sym in symbols if sym != "BTCUSD")
+    overall = compute_period_stats(
+        signals,
+        week_start,
+        now,
+        symbol=None,
+        exclude_symbols=("BTCUSD",),
+        include_symbols=idx_syms or None,
+    )
+    per_symbol = {sym: compute_period_stats(signals, week_start, now, symbol=sym) for sym in idx_syms}
     btc_stats = compute_period_stats(signals, week_start, now, symbol="BTCUSD")
     s_ny = week_start.astimezone(NY_TZ)
     e_ny = now.astimezone(NY_TZ)
     return {
         "week_key": week_key,
         "date_range_label": f"{s_ny.strftime('%d %b')} - {e_ny.strftime('%d %b %Y')}",
+        "header_label": " & ".join(idx_syms) or "US30",
         "overall": overall,
         "per_symbol": per_symbol,
         "btc": btc_stats,

@@ -45,7 +45,7 @@ MONGODB_DB_NAME = os.getenv("MONGODB_DB_NAME", "indices_bot").strip() or "indice
 # ===== US Indices (NAS100 & US30) =====
 NAS100_SYMBOL = "OANDA:NAS100USD"
 US30_SYMBOL = "OANDA:US30USD"
-ENABLE_NAS100_SIGNALS = os.getenv("ENABLE_NAS100_SIGNALS", "true").strip().lower() in ("1", "true", "yes", "on")
+ENABLE_NAS100_SIGNALS = os.getenv("ENABLE_NAS100_SIGNALS", "false").strip().lower() in ("1", "true", "yes", "on")
 ENABLE_US30_SIGNALS = os.getenv("ENABLE_US30_SIGNALS", "true").strip().lower() in ("1", "true", "yes", "on")
 
 INDICES_DECIMALS = 1

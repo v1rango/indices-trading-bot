@@ -1,4 +1,4 @@
-name: US Indices Scanner (NAS100 & US30)
+name: US30 & BTCUSD Market Scanner
 
 on:
   schedule:

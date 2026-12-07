@@ -52,7 +52,7 @@ def _active_symbols() -> tuple[str, ...]:
         syms.append("NAS100")
     if ENABLE_US30_SIGNALS:
         syms.append("US30")
-    return tuple(syms) or ("NAS100", "US30")
+    return tuple(syms) or ("US30",)
 
 
 def _refresh_open_trades(symbols: tuple[str, ...]) -> list[dict]:

@@ -61,7 +61,12 @@ def market_summary(target_chat_id: str | None = None) -> None:
     try:
         assert bot is not None
         prices = {}
-        for sym in ("NAS100", "US30"):
+        active_idx = []
+        if ENABLE_NAS100_SIGNALS:
+            active_idx.append("NAS100")
+        if ENABLE_US30_SIGNALS:
+            active_idx.append("US30")
+        for sym in active_idx:
             try:
                 prices[sym] = get_index_price(sym)
             except Exception:
