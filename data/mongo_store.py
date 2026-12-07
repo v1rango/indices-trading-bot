@@ -103,6 +103,7 @@ def mongo_load_history(max_signals: int = 500) -> Optional[Dict[str, Any]]:
             "signals": sig_docs,
             "news": meta.get("news", []) if isinstance(meta.get("news"), list) else [],
             "news_updated_utc": meta.get("news_updated_utc", ""),
+            "markets": meta.get("markets", {}) if isinstance(meta.get("markets"), dict) else {},
         }
     except Exception as e:
         logger.warning(f"MongoDB load_history failed: {_mask_mongo_err(e)}")
@@ -130,15 +131,16 @@ def mongo_save_history(history: Dict[str, Any]) -> bool:
             db["signals"].bulk_write(ops, ordered=False)
 
         now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        meta_update: Dict[str, Any] = {
+            "news": history.get("news", []),
+            "news_updated_utc": history.get("news_updated_utc", ""),
+            "synced_at_utc": now_iso,
+        }
+        if isinstance(history.get("markets"), dict):
+            meta_update["markets"] = history["markets"]
         db["dashboard_meta"].update_one(
             {"_id": "latest"},
-            {
-                "$set": {
-                    "news": history.get("news", []),
-                    "news_updated_utc": history.get("news_updated_utc", ""),
-                    "synced_at_utc": now_iso,
-                }
-            },
+            {"$set": meta_update},
             upsert=True,
         )
         return True

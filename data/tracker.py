@@ -44,6 +44,7 @@ def _load_local_history() -> Optional[Dict[str, Any]]:
                 data.setdefault("signals", [])
                 data.setdefault("news", [])
                 data.setdefault("news_updated_utc", "")
+                data.setdefault("markets", {})
                 return data
         except Exception as e:
             logger.warning(f"Failed to read {HISTORY_FILE}: {e}")
@@ -54,6 +55,7 @@ def load_history() -> Dict[str, Any]:
     if is_mongo_enabled():
         remote = mongo_load_history()
         if remote is not None:
+            remote.setdefault("markets", {})
             return remote
         local_seed = _load_local_history()
         if local_seed is not None and (local_seed.get("signals") or local_seed.get("news")):
@@ -64,7 +66,7 @@ def load_history() -> Dict[str, Any]:
     local_data = _load_local_history()
     if local_data is not None:
         return local_data
-    return {"signals": [], "news": [], "news_updated_utc": ""}
+    return {"signals": [], "news": [], "news_updated_utc": "", "markets": {}}
 
 
 def save_history(history: Dict[str, Any]) -> None:
@@ -247,13 +249,87 @@ def make_signal_id(sig: Any, ts_utc_iso: str) -> str:
     return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:12]
 
 
+def _safe_float(val: Any, digits: int = 2) -> Optional[float]:
+    try:
+        if val is None or pd.isna(val):
+            return None
+        return round(float(val), digits)
+    except Exception:
+        return None
+
+
+def extract_tf_snapshot(df: Optional[pd.DataFrame], price_decimals: int = 1) -> Dict[str, Any]:
+    """Extract last-bar indicator values from an OHLCV DataFrame for dashboard telemetry."""
+    if df is None or df.empty:
+        return {}
+    row = df.iloc[-1]
+    return {
+        "close": _safe_float(row.get("close"), price_decimals),
+        "rsi": _safe_float(row.get("rsi"), 1),
+        "rsi_7": _safe_float(row.get("rsi_7"), 1),
+        "ema_20": _safe_float(row.get("ema_20"), price_decimals),
+        "ema_50": _safe_float(row.get("ema_50"), price_decimals),
+        "ema_200": _safe_float(row.get("ema_200"), price_decimals),
+        "atr": _safe_float(row.get("atr"), price_decimals),
+        "adx": _safe_float(row.get("adx"), 1),
+        "osc_k": _safe_float(row.get("osc_k"), 1),
+        "osc_d": _safe_float(row.get("osc_d"), 1),
+        "bb_upper": _safe_float(row.get("bb_upper"), price_decimals),
+        "bb_lower": _safe_float(row.get("bb_lower"), price_decimals),
+        "vwap": _safe_float(row.get("vwap"), price_decimals),
+    }
+
+
+def build_market_snapshot(
+    symbol: str,
+    price: dict,
+    price_decimals: int,
+    htf_bias: str = "NEUTRAL",
+    htf_text: str = "",
+    reason_1h: str = "",
+    risk_info: Optional[Dict[str, Any]] = None,
+    df4h: Optional[pd.DataFrame] = None,
+    df1h: Optional[pd.DataFrame] = None,
+    df30m: Optional[pd.DataFrame] = None,
+    df15m: Optional[pd.DataFrame] = None,
+    df5m: Optional[pd.DataFrame] = None,
+    indicators_1h_override: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Build compact live snapshot dictionary compatible with trading_bot dashboard JSON."""
+    risk = risk_info or {}
+    spread_val = risk.get("spread") if risk.get("spread") is not None else price.get("spread_pts")
+    return {
+        "symbol": symbol,
+        "decimals": price_decimals,
+        "price": price.get("price"),
+        "bid": price.get("bid"),
+        "ask": price.get("ask"),
+        "spread": spread_val,
+        "spread_unit": risk.get("spread_unit", "$" if symbol == "BTCUSD" else "pts"),
+        "spread_warning": risk.get("spread_warning", ""),
+        "news_warning": risk.get("news_warning", ""),
+        "change_24h": price.get("change_24h", 0.0),
+        "source": price.get("source", symbol),
+        "broker": "TRENDO",
+        "htf_bias": htf_bias,
+        "htf_text": htf_text,
+        "reason_1h": reason_1h,
+        "indicators_4h": extract_tf_snapshot(df4h, price_decimals),
+        "indicators_1h": indicators_1h_override or extract_tf_snapshot(df1h, price_decimals),
+        "indicators_30m": extract_tf_snapshot(df30m, price_decimals),
+        "indicators_15m": extract_tf_snapshot(df15m, price_decimals),
+        "indicators_5m": extract_tf_snapshot(df5m, price_decimals),
+    }
+
+
 def record_and_evaluate(
     symbol: str,
     df5m: Optional[pd.DataFrame],
     emitted_signals: Optional[List[Any]] = None,
     news_items: Optional[List[dict]] = None,
+    market_snapshot: Optional[Dict[str, Any]] = None,
 ) -> List[dict]:
-    """Persist emitted signals, update news cache, and evaluate open signals for `symbol`."""
+    """Persist emitted signals, update news/market cache, and evaluate open signals for `symbol`."""
     history = load_history()
     now_utc = datetime.now(timezone.utc)
     now_tehran = datetime.now(TEHRAN_TZ)
@@ -292,6 +368,12 @@ def record_and_evaluate(
     if news_items is not None:
         history["news"] = news_items
         history["news_updated_utc"] = ts_utc_iso
+    if market_snapshot is not None:
+        markets = history.setdefault("markets", {})
+        if not isinstance(markets, dict):
+            markets = {}
+            history["markets"] = markets
+        markets[symbol] = market_snapshot
     save_history(history)
     return events
 

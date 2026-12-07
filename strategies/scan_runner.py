@@ -26,7 +26,7 @@ from config import (
 from data.btc import get_btc_candles, get_btc_price
 from data.indices import get_index_candles, get_index_price
 from data.news import fetch_usd_calendar
-from data.tracker import evaluate_open_signals, load_history, record_and_evaluate
+from data.tracker import build_market_snapshot, evaluate_open_signals, load_history, record_and_evaluate
 from strategies.btc_engine import (
     can_send_btc_signal,
     compute_btc_indicators,
@@ -74,7 +74,7 @@ def run_index_scan(
     df5m = calculate_indicators(get_index_candles(key, "5m", 400))
     price = get_index_price(key)
 
-    _, htf_text = get_index_htf_bias(df1h, symbol_label=key)
+    htf_bias, htf_text = get_index_htf_bias(df1h, symbol_label=key)
 
     now_utc = (
         now.astimezone(timezone.utc)
@@ -152,11 +152,26 @@ def run_index_scan(
                     break
 
         save_state(state, default_state_file)
+        market_snap = build_market_snapshot(
+            symbol=key,
+            price=price,
+            price_decimals=INDICES_DECIMALS,
+            htf_bias=htf_bias,
+            htf_text=htf_text,
+            reason_1h=reason,
+            risk_info=risk_info,
+            df4h=df4h,
+            df1h=df1h,
+            df30m=df30m,
+            df15m=df15m,
+            df5m=df5m,
+        )
         lifecycle_events = record_and_evaluate(
             symbol=key,
             df5m=df5m,
             emitted_signals=emitted_signals,
             news_items=news_items,
+            market_snapshot=market_snap,
         )
 
     for ev in lifecycle_events:
@@ -191,12 +206,22 @@ def run_btc_scan(
     df5m = get_btc_candles("5m", 400)
     price = get_btc_price()
 
-    _, regime_text = get_btc_regime_label(df1h)
+    btc_regime_code, regime_text = get_btc_regime_label(df1h)
     ind_btc = compute_btc_indicators(df1h) if len(df1h) >= 2 else None
     curr_summary = {
         "adx": ind_btc["adx14"][-2] if ind_btc else 0.0,
         "rsi": ind_btc["rsi14"][-2] if ind_btc else 50.0,
     }
+    btc_ind_snap = (
+        {
+            "close": round(float(df1h.iloc[-2]["close"]), BTC_DECIMALS),
+            "rsi": round(float(ind_btc["rsi14"][-2]), 1),
+            "adx": round(float(ind_btc["adx14"][-2]), 1),
+            "atr": round(float(ind_btc["atr14"][-2]), BTC_DECIMALS),
+        }
+        if ind_btc and len(df1h) >= 2
+        else {}
+    )
 
     now_utc = (
         now.astimezone(timezone.utc)
@@ -291,11 +316,22 @@ def run_btc_scan(
                     break
 
         save_state(state, BTC_STATE_FILE)
+        btc_market_snap = build_market_snapshot(
+            symbol="BTCUSD",
+            price=price,
+            price_decimals=BTC_DECIMALS,
+            htf_bias="NEUTRAL" if btc_regime_code == "RANGE" else "BULLISH",
+            htf_text=regime_text,
+            reason_1h=reason,
+            risk_info=risk_info,
+            indicators_1h_override=btc_ind_snap,
+        )
         post_events = record_and_evaluate(
             symbol="BTCUSD",
             df5m=df5m,
             emitted_signals=emitted_signals,
             news_items=news_items,
+            market_snapshot=btc_market_snap,
         )
 
     all_events = pre_events + [
