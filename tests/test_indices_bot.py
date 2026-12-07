@@ -432,3 +432,23 @@ def test_nas100_disabled_by_default_runs_only_us30_and_btc(monkeypatch, tmp_path
     assert scanned == ["BTCUSD", "US30"]
 
 
+def test_purge_retired_nas100_mongodb_records():
+    from data import mongo_store
+
+    fake_signals_col = MagicMock()
+    fake_signals_col.delete_many.return_value = MagicMock(deleted_count=4)
+    fake_state_col = MagicMock()
+    fake_state_col.delete_many.return_value = MagicMock(deleted_count=1)
+    fake_meta_col = MagicMock()
+    fake_meta_col.find_one.return_value = None
+    fake_db = {
+        "signals": fake_signals_col,
+        "bot_state": fake_state_col,
+        "dashboard_meta": fake_meta_col,
+    }
+    mongo_store._purge_retired_nas100(fake_db)
+    fake_signals_col.delete_many.assert_called_once_with({"symbol": "NAS100"})
+    fake_state_col.delete_many.assert_called_once_with({"_id": "state_nas100.json"})
+    assert fake_meta_col.update_one.call_count == 2
+
+

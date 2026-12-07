@@ -85,11 +85,41 @@ def mongo_save_state(state_key: str, state: Dict[str, Any]) -> bool:
         return False
 
 
+def _purge_retired_nas100(db) -> None:
+    """One-time idempotent cleanup removing retired NAS100 history & state from MongoDB."""
+    try:
+        if db["dashboard_meta"].find_one({"_id": "cleanup_retired_nas100_v1"}):
+            return
+        sig_res = db["signals"].delete_many({"symbol": "NAS100"})
+        state_res = db["bot_state"].delete_many({"_id": "state_nas100.json"})
+        db["dashboard_meta"].update_one({"_id": "latest"}, {"$unset": {"markets.NAS100": ""}})
+        now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        db["dashboard_meta"].update_one(
+            {"_id": "cleanup_retired_nas100_v1"},
+            {
+                "$set": {
+                    "done": True,
+                    "deleted_signals": int(getattr(sig_res, "deleted_count", 0)),
+                    "deleted_states": int(getattr(state_res, "deleted_count", 0)),
+                    "cleaned_at_utc": now_iso,
+                }
+            },
+            upsert=True,
+        )
+        logger.info(
+            f"Purged retired NAS100 MongoDB records "
+            f"(signals={getattr(sig_res, 'deleted_count', 0)}, states={getattr(state_res, 'deleted_count', 0)})."
+        )
+    except Exception as e:
+        logger.warning(f"NAS100 MongoDB cleanup warning: {_mask_mongo_err(e)}")
+
+
 def mongo_load_history(max_signals: int = 500) -> Optional[Dict[str, Any]]:
     db = _get_db()
     if db is None:
         return None
     try:
+        _purge_retired_nas100(db)
         sig_docs = list(
             db["signals"]
             .find({}, {"_id": 0})
